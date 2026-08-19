@@ -1,0 +1,146 @@
+"""
+Compute the reference chart profiles from real, sourced birth data.
+
+Run this to regenerate astro_probability_engine/data/celebrity_profiles.json:
+
+    python scripts/build_celebrity_profiles.py
+
+Each person in astrology/birth_data.py is put through the same engine and the
+same stat function as the user: generator -> analyzer -> engine.stats. No stat in
+the output file is written by hand.
+
+Where a birth time is known, the chart is cast for that exact moment. Where it is
+not -- which is currently every record, see birth_data.py -- the full local day of
+birth is swept at the real birth coordinates and the results aggregated, exactly
+as the app already does for the user, whose birth time it also does not collect.
+"""
+
+import datetime
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "astro_probability_engine"))
+
+from astrology.birth_data import BIRTH_RECORDS, BirthRecord  # noqa: E402
+from astrology.real_service import SkyfieldAstrologyService  # noqa: E402
+from engine.analyzer import MatrixAnalyzer  # noqa: E402
+from engine.models import MatrixEntry  # noqa: E402
+from engine.stats import compute_chart_profile  # noqa: E402
+
+OUTPUT_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..",
+    "astro_probability_engine", "data", "celebrity_profiles.json",
+)
+
+SWEEP_SLICES = 24          # hourly charts across the local day of birth
+SWEEP_INTERVAL_MINUTES = 60
+
+
+def ephemeris_range(service):
+    """
+    The dates the shipped ephemeris actually covers.
+
+    de421.bsp spans 1899-2053, so births before 1900 cannot be computed with it
+    and are skipped rather than approximated. Widening the range means shipping a
+    longer ephemeris (de422 covers -3000 to 3000 but is far larger than de421's
+    16MB); drop it in and those records build with no code change.
+    """
+    segments = service.eph.spk.segments
+    start = service.ts.tdb_jd(max(seg.start_jd for seg in segments)).utc_datetime()
+    end = service.ts.tdb_jd(min(seg.end_jd for seg in segments)).utc_datetime()
+    return start.date(), end.date()
+
+
+def build_matrix(service, record: BirthRecord):
+    """Charts for one person: the exact moment if known, else the local day swept."""
+    if record.has_birth_time:
+        local_dt = datetime.datetime.combine(record.birth_date, record.birth_time)
+        moments = [record.to_utc(local_dt)]
+    else:
+        midnight = datetime.datetime.combine(record.birth_date, datetime.time.min)
+        moments = [
+            record.to_utc(midnight + datetime.timedelta(minutes=i * SWEEP_INTERVAL_MINUTES))
+            for i in range(SWEEP_SLICES)
+        ]
+
+    return [
+        MatrixEntry(
+            time_slice_index=idx,
+            location_index=0,
+            chart=service.calculate_chart(moment, record.location),
+        )
+        for idx, moment in enumerate(moments)
+    ]
+
+
+def main():
+    service = SkyfieldAstrologyService()
+    analyzer = MatrixAnalyzer()
+
+    eph_start, eph_end = ephemeris_range(service)
+    print(f"Ephemeris covers {eph_start} to {eph_end}\n")
+
+    profiles = []
+    skipped = []
+    for record in BIRTH_RECORDS:
+        if not (eph_start <= record.birth_date <= eph_end):
+            reason = (f"birth date {record.birth_date} is outside the shipped "
+                      f"ephemeris range ({eph_start} to {eph_end})")
+            skipped.append({"name": record.name, "reason": reason})
+            print(f"  {record.name:24} SKIPPED -- {reason}")
+            continue
+
+        matrix = build_matrix(service, record)
+        result = analyzer.analyze(matrix, dob=record.birth_date)
+        profile = compute_chart_profile(result["narrative"])
+
+        profiles.append({
+            "name": record.name,
+            "known_for": record.known_for,
+            "birth_date": record.birth_date.isoformat(),
+            "birth_time": record.birth_time.isoformat() if record.birth_time else None,
+            "birth_time_source": record.birth_time_source,
+            "birth_time_known": record.has_birth_time,
+            "birth_place": record.birth_place,
+            "lat": record.lat,
+            "lon": record.lon,
+            "tz_name": record.tz_name,
+            "source_url": record.source_url,
+            "charts_sampled": len(matrix),
+            # Recorded so the stats can be re-derived and checked against this
+            # file without re-running the ephemeris -- see verify_birth_data.py.
+            "planetary_strength": result["narrative"].get("planetary_strength", {}),
+            "stats": profile["stats"],
+            "element": profile["element"],
+            "moon_nakshatra": profile["moon_nakshatra"],
+            "yogas": profile["yoga_names"],
+        })
+        print(f"  {record.name:24} {len(matrix):3d} charts  {profile['element']:6} {profile['stats']}")
+
+    payload = {
+        "_readme": (
+            "Generated by scripts/build_celebrity_profiles.py -- do not edit by hand. "
+            "Every stat here is computed by the engine from the sourced birth data in "
+            "astrology/birth_data.py, using the same code path as the user's own chart. "
+            "Birth dates and places are cited per record in source_url; birth times are "
+            "not sourced, so those charts sweep the full local day of birth."
+        ),
+        "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "sweep_slices": SWEEP_SLICES,
+        "ephemeris_range": [eph_start.isoformat(), eph_end.isoformat()],
+        "skipped": skipped,
+        "profiles": profiles,
+    }
+
+    os.makedirs(os.path.dirname(OUTPUT_PATH), exist_ok=True)
+    with open(OUTPUT_PATH, "w") as fh:
+        json.dump(payload, fh, indent=2)
+        fh.write("\n")
+    print(f"\nWrote {len(profiles)} profiles to {os.path.relpath(OUTPUT_PATH)}")
+    if skipped:
+        print(f"Skipped {len(skipped)}: {', '.join(s['name'] for s in skipped)}")
+
+
+if __name__ == "__main__":
+    main()

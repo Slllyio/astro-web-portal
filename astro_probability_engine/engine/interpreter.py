@@ -1,6 +1,8 @@
 
 from typing import Dict, List, Any
 
+from engine.stats import compute_stats, NAKSHATRA_NAMES as _SHARED_NAKSHATRA_NAMES
+
 class AstrologicalInterpreter:
     """
     Translates statistical data (scores, positions) into traditional
@@ -8,14 +10,8 @@ class AstrologicalInterpreter:
     """
 
     # Knowledge Base (Simplified for the specific signatures we found, expandable)
-    NAKSHATRA_NAMES = {
-        1: "Ashwini", 2: "Bharani", 3: "Krittika", 4: "Rohini", 5: "Mrigashira",
-        6: "Ardra", 7: "Punarvasu", 8: "Pushya", 9: "Ashlesha", 10: "Magha",
-        11: "Purva Phalguni", 12: "Uttara Phalguni", 13: "Hasta", 14: "Chitra",
-        15: "Swati", 16: "Vishakha", 17: "Anuradha", 18: "Jyeshtha", 19: "Mula",
-        20: "Purva Ashadha", 21: "Uttara Ashadha", 22: "Shravana", 23: "Dhanishta",
-        24: "Shatabhisha", 25: "Purva Bhadrapada", 26: "Uttara Bhadrapada", 27: "Revati"
-    }
+    # Single canonical table, shared with engine.stats.
+    NAKSHATRA_NAMES = _SHARED_NAKSHATRA_NAMES
     
     NAKSHATRA_MEANINGS = {
         1: "Ashwini (The Star of Transport): Ruled by Ketu. Symbolized by a Horse's Head. **Shakti**: *Cid Vyapa Shakti* (Power to quickly reach things). \n**Vedic Insight**: Persons born with planets here have a pioneering spirit and healing energy (Ashwini Kumaras). It indicates a soul eager for new beginnings and swift action.",
@@ -452,6 +448,7 @@ class AstrologicalInterpreter:
         
         # 12. Dasha Periods
         narrative["dasha_periods"] = analysis_results.get("dasha_periods", [])
+        narrative["moon_nakshatra_id"] = analysis_results.get("moon_nakshatra_id")
         
         
         # 13. Personalized Remedies (based on weak planets)
@@ -459,29 +456,10 @@ class AstrologicalInterpreter:
         narrative["remedies"] = self.generate_remedies(planetary_strength)
         
         # 14. Deep Stats for Radar Chart (Shad Bala Based)
-        def get_strength(planet, default=50):
-            val = planetary_strength.get(planet, default)
-            if isinstance(val, str):
-                try: val = float(val)
-                except: val = default
-            return min(98, max(20, int(val)))
-        
-        sun = get_strength("Sun")
-        moon = get_strength("Moon")
-        mars = get_strength("Mars")
-        mercury = get_strength("Mercury")
-        jupiter = get_strength("Jupiter")
-        venus = get_strength("Venus")
-        saturn = get_strength("Saturn")
-        
-        narrative["deep_stats"] = {
-            "willpower": int((sun + mars) / 2),
-            "intellect": int((mercury + jupiter) / 2),
-            "intuition": int((moon + saturn) / 2),
-            "leadership": int((sun + saturn) / 2),
-            "wealth_iq": int((jupiter + venus) / 2),
-            "empathy": int((venus + moon) / 2)
-        }
+        # Shared with the stat grid and the chart comparison so all three agree.
+        # This previously duplicated the formula without the yoga bonuses, so the
+        # radar chart and the stat grid could show different numbers.
+        narrative["deep_stats"] = compute_stats(planetary_strength, narrative["yogas"])
         
         # 14. AI Deep Dive (If available)
         if self.llm:
