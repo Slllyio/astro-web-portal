@@ -405,12 +405,16 @@ class MatrixAnalyzer:
         # Phase 2: Planetary Strength
         planetary_strength = self.calculate_planetary_strength(matrix)
         
-        # Phase 3: Dasha Timeline  
+        # Moon's nakshatra, taken from the reference chart. Recorded explicitly
+        # because the identity lines only name the Moon when its nakshatra holds
+        # across every sampled chart, which is usually false -- the Moon changes
+        # nakshatra about once a day.
+        moon_nakshatra_id = matrix[0].chart.planets["Moon"].nakshatra
+
+        # Phase 3: Dasha Timeline
         dasha_periods = []
         if dob:
-            ref = matrix[0]
-            moon_nak = ref.chart.planets["Moon"].nakshatra
-            dasha_periods = self.calculate_vimshottari_dasha(dob, moon_nak)
+            dasha_periods = self.calculate_vimshottari_dasha(dob, moon_nakshatra_id)
                 
         # 5. Narrative Generation
         narrative = self.interpreter.generate_narrative({
@@ -428,7 +432,8 @@ class MatrixAnalyzer:
             "tithi_info": tithi_info,
             "life_activation_windows": life_windows,
             "planetary_strength": planetary_strength,
-            "dasha_periods": dasha_periods
+            "dasha_periods": dasha_periods,
+            "moon_nakshatra_id": moon_nakshatra_id
         })
 
         return {
